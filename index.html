@@ -187,8 +187,8 @@ function nextMark(marks,cur){const seq=['',...marks.map(m=>m.v)];const i=seq.ind
 /* ================= STATE ================= */
 const KEY='nhotu.v2';
 const defPlayer=()=>({w:1,m:2,e:0,et:0,gap:1,total:1,shuffle:false,loop:false});
-const defSettings=()=>({clientId:'',autoBackup:true,rate:1,voices:{},vrate:{},vpitch:{},extraLangs:[],allVoices:false,rules:[],ttsCase:false,player:defPlayer(),playPos:{},hide:{w:false,m:false,p:false,e:false,et:false,s:false},theme:'dark',accent:'#7c8cff'});
-function normSettings(st){const d=defSettings();st=st||{};for(const k in d)if(st[k]===undefined)st[k]=d[k];st.player=Object.assign(defPlayer(),st.player);st.hide=Object.assign(d.hide,st.hide);return st}
+const defSettings=()=>({clientId:'',autoBackup:true,rate:1,voices:{},vrate:{},vpitch:{},extraLangs:[],allVoices:false,rules:[],ttsCase:false,player:defPlayer(),playPos:{},hide:{w:false,m:false,p:false,e:false,et:false,s:false},auto:{flash:true,quiz:true,dict:true,browse:true},theme:'dark',accent:'#7c8cff'});
+function normSettings(st){const d=defSettings();st=st||{};for(const k in d)if(st[k]===undefined)st[k]=d[k];st.player=Object.assign(defPlayer(),st.player);st.hide=Object.assign(d.hide,st.hide);st.auto=Object.assign(d.auto,st.auto);return st}
 function newSubject(o){return Object.assign({id:uid(),name:'Môn học',src:null,map:{},headers:[],marks:DEF_MARKS(),langW:'vi-VN',langM:'ja-JP',method:'fsrs',retention:.9,newPerDay:20,maxRev:200,auto:true,autoSpeak:true,cards:[],prog:{},daily:null,ov:{},del:[],manual:[],lastSync:0},o||{})}
 function load(){for(const k of [KEY,'nhotu.v1']){try{const j=JSON.parse(localStorage.getItem(k));if(j&&j.subjects){j.settings=normSettings(j.settings);j.log=j.log||{};return j}}catch(e){}}
  return{v:2,subjects:[],settings:defSettings(),log:{},updated:0}}
@@ -241,6 +241,7 @@ function speak(text,lang){return new Promise(res=>{if(!text||!hasTTS)return res(
  u.rate=DB.settings.vrate[lang]||DB.settings.rate||1;u.pitch=DB.settings.vpitch[lang]||1;
  let done=false,tm;const fin=()=>{if(!done){done=true;clearTimeout(tm);res()}};u.onend=fin;u.onerror=fin;tm=setTimeout(fin,Math.max(4000,text.length*450/u.rate));
  try{speechSynthesis.speak(u)}catch(e){fin()}})}
+const autoOn=(mode,s)=>DB.settings.auto[mode]!==false&&s.autoSpeak!==false;
 const stopSpeak=()=>{try{speechSynthesis.cancel()}catch(e){}};
 /* ngôn ngữ đọc cho từng trường của thẻ – ví dụ chỉ đọc bằng 2 ngôn ngữ của môn học */
 function langFor(s,f,text){if(f==='w')return s.langW;if(f==='m')return s.langM;if(f==='e')return pickLang(text,[s.langM,s.langW]);if(f==='et')return pickLang(text,[s.langW,s.langM]);if(f==='s')return s.langM;return s.langW}
@@ -313,7 +314,7 @@ const ic=n=>`<svg class="ic" viewBox="0 0 24 24">${IC[n]||''}</svg>`;
 const ib=(n,act,attrs,cls)=>`<button class="ib ${cls||''}" data-act="${act}" ${attrs||''}><svg viewBox="0 0 24 24">${IC[n]||''}</svg></button>`;
 /* ================= VIEW STATE ================= */
 let view='learn',ME={page:null},S=null,P=null,CE=null,ED=null,BT=null;
-const L={exp:new Set(),sel:{},marks:null,tags:null,dir:'wm',hear:'w',write:'m',practice:false,count:20};
+const L={exp:new Set(),sel:{},marks:null,tags:null,dir:'wm',hear:'w',write:'m',practice:false,count:20,shuffle:false};
 const WV={sid:null,q:'',marks:null,tags:null,closed:{},rev:new Set(),sel:null,vis:[]};
 function newImp(){return{files:[],fq:'',fnext:null,floading:false,floaded:false,sheetId:'',gid:'',title:'',tabs:[],tab:'',name:'',rows:null,headers:[],map:{},langW:'vi-VN',langM:'ja-JP',busy:false,msg:'',url:''}}
 let IMP=newImp();
@@ -345,7 +346,7 @@ const offBanner=()=>navigator.onLine===false?'<div class="card sm" style="paddin
 function subjectsInScope(){const ks=Object.keys(L.sel).filter(k=>L.sel[k]&&L.sel[k].size);return DB.subjects.filter(s=>!ks.length||ks.includes(s.id))}
 function passFn(s){const sel=L.sel[s.id];return c=>{if(sel&&sel.size&&!sel.has(c.l))return false;if(L.marks&&!L.marks.has(c.b))return false;if(L.tags&&!splitTags(c.g).some(t=>L.tags.has(t)))return false;return true}}
 function gatherItems(){const items=[];for(const s of subjectsInScope()){const f=passFn(s);if(L.practice)s.cards.filter(f).forEach(c=>items.push({s,c,isNew:false}));else items.push(...buildQueue(s,f))}
- return L.practice?shuffle(items).slice(0,L.count):items}
+ return L.practice?shuffle(items).slice(0,L.count):(L.shuffle?shuffle(items):items)}
 function vLearn(){
  if(!DB.subjects.length)return topBar('Ôn tập')+emptyBox('Chưa có môn học nào','Nhập Google Sheet để bắt đầu.',`<button class="btn pri" data-act="nav" data-v="add">Nhập từ Google Sheet</button>`);
  const inS=subjectsInScope(),items=gatherItems(),nDue=items.filter(x=>!x.isNew).length,nNew=items.length-nDue;
@@ -364,7 +365,7 @@ function vLearn(){
  h+=tg.map(t=>`<span class="chip ${L.tags&&L.tags.has(t)?'on':''}" data-act="togTag" data-t="${esc(t)}">${esc(t)}</span>`).join('')+`</div>`;
  h+=`<div class="t12" style="margin-top:10px">Tùy chọn</div><div class="chips"><span class="mu t6">Hỏi</span>${[['wm','Từ → Nghĩa'],['mw','Nghĩa → Từ']].map(([d,t])=>`<span class="chip ${L.dir===d?'on':''}" data-act="setDir" data-d="${d}">${t}</span>`).join('')}</div>
  <div class="chips"><span class="mu t6">Chép chính tả: nghe</span>${[['w','Từ'],['m','Nghĩa']].map(([d,t])=>`<span class="chip ${L.hear===d?'on':''}" data-act="setHear" data-d="${d}">${t}</span>`).join('')}<span class="mu t6">viết</span>${[['w','Từ'],['m','Nghĩa']].map(([d,t])=>`<span class="chip ${L.write===d?'on':''}" data-act="setWrite" data-d="${d}">${t}</span>`).join('')}</div>
- <div class="chips"><span class="chip ${L.practice?'on':''}" data-act="togPrac">Luyện tự do (không tính lịch)</span>${L.practice?[10,20,50,100].map(n=>`<span class="chip ${L.count===n?'on':''}" data-act="setCnt" data-n="${n}">${n}</span>`).join(''):''}</div>
+ <div class="chips"><span class="chip ${L.shuffle?'on':''}" data-act="togShuf">Xáo trộn thứ tự</span><span class="chip ${L.practice?'on':''}" data-act="togPrac">Luyện tự do (không tính lịch)</span>${L.practice?[10,20,50,100].map(n=>`<span class="chip ${L.count===n?'on':''}" data-act="setCnt" data-n="${n}">${n}</span>`).join(''):''}</div>
  <p class="mu t6" style="margin:6px 0 0">${L.practice?`Ngẫu nhiên tối đa ${L.count} từ.`:`Hôm nay: ${nDue} ôn tập · ${nNew} từ mới`}</p>`;
  return h}
 
@@ -491,6 +492,7 @@ function vMe(){const st=DB.settings,p=ME.page;
  if(p==='tts'){const langs=[...new Set([...DB.subjects.flatMap(s=>[s.langW,s.langM]),...st.extraLangs])].filter(Boolean);if(!langs.length)langs.push('vi-VN','ja-JP');
   const rest=Object.entries(LANGS).filter(([k])=>!langs.includes(k));
   return topBar('TTS',back)+`${hasTTS?'':'<p class="err">Trình duyệt không hỗ trợ TTS.</p>'}
+  <div class="card"><h3 style="margin-top:0">Tự động đọc theo chế độ học</h3>${[['flash','Flashcard'],['quiz','Trắc nghiệm'],['dict','Nghe chép chính tả (đọc đề)'],['browse','Chi tiết từ (mở từ danh sách)']].map(([k,t])=>`<label class="row" style="font-size:15px;color:var(--tx);padding:6px 0"><input type="checkbox" data-bind="DB.settings.auto.${k}" ${st.auto[k]!==false?'checked':''}> ${t}</label>`).join('')}<p class="mu sm" style="margin-bottom:0">Tắt thì chỉ đọc khi bạn bấm icon loa. Chế độ Audio luôn tự đọc.</p></div>
   <label class="row"><input type="checkbox" data-bind="DB.settings.allVoices" data-rerender="1" ${st.allVoices?'checked':''}> Hiện tất cả giọng của thiết bị (không lọc theo ngôn ngữ)</label>
   ${langs.map(l=>{const vs=voicesFor(l);return `<div class="card"><div class="row"><b class="grow">${esc(LANGS[l]||l)}</b><span class="mu t7">${l}</span>${ib('spk','testV','data-l="'+l+'"','l')}</div>
    <label>Giọng đọc (${vs.length} giọng)</label><select data-bind="DB.settings.voices.${l}"><option value="">Tự chọn (ưu tiên Google)</option>${vs.map(v=>`<option value="${esc(v.voiceURI)}" ${st.voices[l]===v.voiceURI?'selected':''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}</select>
@@ -517,9 +519,9 @@ function startSession(mode,items,opt){opt=opt||{};
  pushLayer('sess',uiEndSession);afterQ();render()}
 function afterQ(){if(!S||S.done)return;const it=S.q[S.i];if(!it)return;const s=it.s,c=it.c;S.revealed=false;S.answered=false;S.res=null;
  const fr=L.dir==='wm'?'w':'m';
- if(S.mode==='flash'&&s.autoSpeak!==false)sayField(s,c,fr);
- if(S.mode==='quiz'){if(!it.opts)it.opts=mkOpts(it);if(s.autoSpeak!==false)sayField(s,c,fr)}
- if(S.mode==='dict')sayField(s,c,L.hear)}
+ if(S.mode==='flash'&&autoOn(S.browse?'browse':'flash',s))sayField(s,c,fr);
+ if(S.mode==='quiz'){if(!it.opts)it.opts=mkOpts(it);if(autoOn('quiz',s))sayField(s,c,fr)}
+ if(S.mode==='dict'&&autoOn('dict',s))sayField(s,c,L.hear)}
 function mkOpts(it){const s=it.s,c=it.c,ans=L.dir==='wm'?'m':'w';
  const pool=s.cards.filter(x=>x.k!==c.k&&x[ans]&&x[ans]!==c[ans]);const same=shuffle(pool.filter(x=>c.g&&x.g===c.g)),rest=shuffle(pool.filter(x=>!(c.g&&x.g===c.g)));
  const d=[],seen=new Set([c[ans]]);for(const x of same.concat(rest)){if(d.length>=3)break;if(seen.has(x[ans]))continue;seen.add(x[ans]);d.push(x)}
@@ -580,14 +582,13 @@ function playerCfgModal(){const p=DB.settings.player,pp=DB.settings.playPos[PC.s
  modal(`<div class="row"><h2 class="grow">Audio · ${PC.items.length} từ</h2>${ib('x','close','','l')}</div><p class="mu sm">Số lần đọc mỗi phần (0 = bỏ qua). “Tổng” lặp lại cả chuỗi: tổng 2, từ 1, nghĩa 2 → từ·nghĩa·nghĩa·từ·nghĩa·nghĩa.</p>
  ${st('total','Tổng số lần đọc cả chuỗi')}<hr style="border:0;border-top:1px solid var(--bd)">${st('w','Từ vựng')}${st('m','Nghĩa')}${st('e','Ví dụ')}${st('et','Dịch ví dụ')}
  <label>Nghỉ giữa các lượt: <b id="gapv">${p.gap}</b>s</label><input type="range" min="0.2" max="4" step="0.2" value="${p.gap}" data-bind="DB.settings.player.gap" data-out="gapv">
- <label class="row"><input type="checkbox" data-bind="DB.settings.player.shuffle" ${p.shuffle?'checked':''}> Xáo trộn thứ tự</label>
- <label class="row"><input type="checkbox" data-bind="DB.settings.player.loop" ${p.loop?'checked':''}> Lặp lại khi hết</label>
+  <label class="row"><input type="checkbox" data-bind="DB.settings.player.loop" ${p.loop?'checked':''}> Lặp lại khi hết</label>
  ${has?`<p class="sm" style="margin-bottom:4px">Đang nghe dở tới thẻ <b>${pp.i+1}/${pp.keys.length}</b>.</p><div class="row"><button class="btn pri grow" data-act="pStart" data-r="1">Tiếp tục</button><button class="btn grow" data-act="pStart" data-r="0">Bắt đầu lại</button></div>`:`<button class="btn pri blk" style="margin-top:8px" data-act="pStart" data-r="0">Bắt đầu</button>`}`)}
 function savePos(full){if(!P)return;const pos=DB.settings.playPos;if(P.done){delete pos[P.sig];saveRaw();return}
  if(full||!pos[P.sig])pos[P.sig]={i:P.i,keys:P.list.map(x=>x.s.id+'|'+x.c.k),t:Date.now()};else pos[P.sig].i=P.i;saveRaw()}
 function startPlayer(resume){const pp=DB.settings.playPos[PC.sig];let list,i=0;
  if(resume&&pp&&pp.keys){const m=new Map(PC.items.map(x=>[x.s.id+'|'+x.c.k,x]));list=pp.keys.map(k=>m.get(k)).filter(Boolean);i=Math.min(pp.i,Math.max(0,list.length-1))}
- if(!list||!list.length){list=DB.settings.player.shuffle?shuffle(PC.items):PC.items;i=0}
+ if(!list||!list.length){list=L.shuffle?shuffle(PC.items):PC.items;i=0}
  P={list,i,playing:true,tok:0,sig:PC.sig,done:false};savePos(true);swapModalToSess();render();runPlayer();try{navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{})}catch(e){}}
 async function runPlayer(){const my=++P.tok;P.playing=true;updPlayBtn();
  while(P&&my===P.tok){const ok=await playCard(my);if(!P||my!==P.tok||!ok)return;
@@ -632,7 +633,7 @@ const ACT={
  togMark(el){const v=el.dataset.v;L.marks=togSet(L.marks||new Set(),v);render()},
  togTag(el){L.tags=togSet(L.tags||new Set(),el.dataset.t);render()},
  setDir(el){L.dir=el.dataset.d;render()},setDirS(el){L.dir=el.dataset.d;render()},setHear(el){L.hear=el.dataset.d;render()},setWrite(el){L.write=el.dataset.d;render()},
- togPrac(){L.practice=!L.practice;render()},setCnt(el){L.count=+el.dataset.n;render()},
+ togPrac(){L.practice=!L.practice;render()},togShuf(){L.shuffle=!L.shuffle;render()},setCnt(el){L.count=+el.dataset.n;render()},
  /* từ vựng */
  openS(el){openSubject(el.dataset.id)},
  backS(){closeWsub();render()},
@@ -677,10 +678,10 @@ const ACT={
  cfYes(){const r=cfResolve;cfResolve=null;closeModal();r&&r(true)},cfNo(){const r=cfResolve;cfResolve=null;closeModal();r&&r(false)},close(){closeModal()},
  /* phiên học */
  exit(){endSession()},
- flip(){if(S.swiped)return;if(!S.revealed){S.revealed=true;render();const it=S.q[S.i];if(it.s.autoSpeak!==false)sayField(it.s,it.c,L.dir==='wm'?'m':'w')}},
+ flip(){if(S.swiped)return;if(!S.revealed){S.revealed=true;render();const it=S.q[S.i];if(autoOn(S.browse?'browse':'flash',it.s))sayField(it.s,it.c,L.dir==='wm'?'m':'w')}},
  sayC(){const it=S?S.q[S.i]:null;if(!it)return;let f=S.mode==='dict'?L.hear:(L.dir==='wm'?'w':'m');if(S.mode==='flash'&&S.revealed)f=f==='w'?'m':'w';stopSpeak();sayField(it.s,it.c,f)},
  grade(el){grade(+el.dataset.g)},navQ(el){navQ(+el.dataset.d)},
- pick(el){if(S.answered)return;const it=S.q[S.i],i=+el.dataset.i;S.answered=true;S.pick=i;S.lastOk=it.opts[i].k===it.c.k;render();sayField(it.s,it.c,L.dir==='wm'?'m':'w')},
+ pick(el){if(S.answered)return;const it=S.q[S.i],i=+el.dataset.i;S.answered=true;S.pick=i;S.lastOk=it.opts[i].k===it.c.k;render();if(autoOn('quiz',it.s))sayField(it.s,it.c,L.dir==='wm'?'m':'w')},
  qNext(){grade(S.lastOk?3:1)},
  dReveal(){S.revealed=true;document.querySelectorAll('[data-mask]').forEach(e=>e.classList.remove('msk'))},
  padClear(){if(window.padClear)window.padClear()},
