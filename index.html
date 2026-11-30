@@ -186,8 +186,8 @@ const DEF_MARKS=()=>[{v:'1',c:'#facc15',t:'Cần lưu ý'},{v:'-1',c:'#a78bfa',t
 function nextMark(marks,cur){const seq=['',...marks.map(m=>m.v)];const i=seq.indexOf(cur);return seq[(i+1)%seq.length]}
 /* ================= STATE ================= */
 const KEY='nhotu.v2';
-const defPlayer=()=>({w:1,m:2,e:0,et:0,gap:1,total:1,shuffle:false,loop:false});
-const defSettings=()=>({clientId:'',autoBackup:true,rate:1,voices:{},vrate:{},vpitch:{},extraLangs:[],allVoices:false,rules:[],ttsCase:false,player:defPlayer(),playPos:{},hide:{w:false,m:false,p:false,e:false,et:false,s:false},auto:{flash:true,quiz:true,dict:true,browse:true},theme:'dark',accent:'#7c8cff'});
+const defPlayer=()=>({w:1,m:2,e:0,et:0,gap:1,total:1,shuffle:false,loop:false,timer:0});
+const defSettings=()=>({clientId:'',autoBackup:true,rate:1,voices:{},vrate:{},vpitch:{},extraLangs:[],allVoices:false,netAudio:true,rules:[],ttsCase:false,player:defPlayer(),playPos:{},hide:{w:false,m:false,p:false,e:false,et:false,s:false},auto:{flash:true,quiz:true,dict:true,dictAns:true,browse:true},theme:'dark',accent:'#7c8cff'});
 function normSettings(st){const d=defSettings();st=st||{};for(const k in d)if(st[k]===undefined)st[k]=d[k];st.player=Object.assign(defPlayer(),st.player);st.hide=Object.assign(d.hide,st.hide);st.auto=Object.assign(d.auto,st.auto);return st}
 function newSubject(o){return Object.assign({id:uid(),name:'Môn học',src:null,map:{},headers:[],marks:DEF_MARKS(),langW:'vi-VN',langM:'ja-JP',method:'fsrs',retention:.9,newPerDay:20,maxRev:200,auto:true,autoSpeak:true,cards:[],prog:{},daily:null,ov:{},del:[],manual:[],lastSync:0},o||{})}
 function load(){for(const k of [KEY,'nhotu.v1']){try{const j=JSON.parse(localStorage.getItem(k));if(j&&j.subjects){j.settings=normSettings(j.settings);j.log=j.log||{};return j}}catch(e){}}
@@ -235,14 +235,35 @@ function voicesFor(lang){if(!hasTTS)return[];const all=speechSynthesis.getVoices
 function voiceFor(lang){const all=hasTTS?speechSynthesis.getVoices():[];let v=all.find(v=>v.voiceURI===DB.settings.voices[lang]);if(v)return v;
  const l=all.filter(v=>pre2(v.lang)===pre2(lang)),ll=lang.toLowerCase(),n=x=>x.lang.replace('_','-').toLowerCase();
  return l.find(v=>n(v)===ll&&/google/i.test(v.name))||l.find(v=>n(v)===ll)||l.find(v=>/google/i.test(v.name))||l[0]}
-function speak(text,lang){return new Promise(res=>{if(!text||!hasTTS)return res();
- text=applyRules(text,DB.settings.rules,DB.settings.ttsCase,lang);
+/* giọng Google online qua thẻ <audio>: chạy được khi chuyển tab / khóa màn hình (chỉ dùng cho chế độ Audio khi có mạng) */
+let AUD=null,AUDRES=null;
+function netTL(l){l=String(l||'en');if(/^zh/i.test(l))return /tw|hk|hant/i.test(l)?'zh-TW':'zh-CN';return pre2(l)}
+function chunkText(t,n=180){const out=[];t=t.trim();while(t.length>n){let i=Math.max(t.lastIndexOf(' ',n),t.search(/[,.;:!?、。！？，；：][^,.;:!?、。！？，；：]*$/));let k=-1;for(const ch of '。！？.!?、，,;；: '){const j=t.lastIndexOf(ch,n-1);if(j>k)k=j}i=k>20?k+1:n;out.push(t.slice(0,i));t=t.slice(i).trim()}if(t)out.push(t);return out}
+function playUrl(url,rate){return new Promise(res=>{if(!AUD){AUD=new Audio();AUD.preload='auto'}const a=AUD;let fin=false;const done=r=>{if(fin)return;fin=true;clearTimeout(to);a.onended=a.onerror=null;AUDRES=null;res(r)};
+ const to=setTimeout(()=>{try{a.pause()}catch(e){}done('err')},25000);AUDRES=done;a.onended=()=>done('ok');a.onerror=()=>done('err');a.src=url;a.playbackRate=rate||1;a.defaultPlaybackRate=rate||1;const p=a.play();if(p&&p.catch)p.catch(()=>done('err'))})}
+const AUDC='nhotu-audio';
+const ttsUrl=(ch,lang)=>`https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${encodeURIComponent(netTL(lang))}&q=${encodeURIComponent(ch)}`;
+async function cachedBlobUrl(url){try{if(typeof caches==='undefined')return null;const c=await caches.open(AUDC),h=await c.match(url);return h?URL.createObjectURL(await h.blob()):null}catch(e){return null}}
+async function netSpeak(text,lang){const rate=DB.settings.vrate[lang]||DB.settings.rate||1;for(const ch of chunkText(text)){const url=ttsUrl(ch,lang);let src=await cachedBlobUrl(url);if(!src){if(!navigator.onLine)return 'err';src=url}
+  const r=await playUrl(src,rate);if(src.startsWith('blob:'))URL.revokeObjectURL(src);if(r!=='ok')return r}return 'ok'}
+const useNet=()=>!!(P&&P.playing&&DB.settings.netAudio);
+/* tải trước audio để nghe offline */
+let DL=null;
+function audioJobs(items,fields){const m=new Map();for(const it of items)for(const f of fields){const t=it.c[f];if(!t)continue;const lang=langFor(it.s,f,t),txt=applyRules(t,DB.settings.rules,DB.settings.ttsCase,lang);for(const ch of chunkText(txt))m.set(ttsUrl(ch,lang),1)}return[...m.keys()]}
+async function downloadAudio(items,fields,onProg){if(typeof caches==='undefined')throw new Error('Trình duyệt không hỗ trợ lưu offline');const urls=audioJobs(items,fields),cache=await caches.open(AUDC);DL={cancel:false};const st={total:urls.length,done:0,got:0,fail:0};let i=0,netErr=0;
+ const worker=async()=>{while(!DL.cancel&&i<urls.length){const u=urls[i++];try{if(!(await cache.match(u))){const r=await fetch(u,{mode:'cors'});if(!r.ok)throw new Error('http '+r.status);const b=await r.blob();if(!b.size)throw new Error('empty');await cache.put(u,new Response(b,{headers:{'Content-Type':b.type||'audio/mpeg'}}));st.got++;await sleep(120)}netErr=0}catch(e){st.fail++;if(e instanceof TypeError)netErr++;if(netErr>=4){DL.cancel=true;st.blocked=true}}st.done++;onProg(st)}};
+ await Promise.all([worker(),worker()]);DL=null;return st}
+async function audioCount(){try{return(await (await caches.open(AUDC)).keys()).length}catch(e){return 0}}
+function speak(text,lang){if(!text)return Promise.resolve();text=applyRules(text,DB.settings.rules,DB.settings.ttsCase,lang);
+ if(useNet())return netSpeak(text,lang).then(r=>{if(r==='ok'||r==='cancel')return;return speakLocal(text,lang,true)});
+ return speakLocal(text,lang,true)}
+function speakLocal(text,lang){return new Promise(res=>{if(!text||!hasTTS)return res();
  const u=new SpeechSynthesisUtterance(text);u.lang=lang;const v=voiceFor(lang);if(v)u.voice=v;
  u.rate=DB.settings.vrate[lang]||DB.settings.rate||1;u.pitch=DB.settings.vpitch[lang]||1;
  let done=false,tm;const fin=()=>{if(!done){done=true;clearTimeout(tm);res()}};u.onend=fin;u.onerror=fin;tm=setTimeout(fin,Math.max(4000,text.length*450/u.rate));
  try{speechSynthesis.speak(u)}catch(e){fin()}})}
 const autoOn=(mode,s)=>DB.settings.auto[mode]!==false&&s.autoSpeak!==false;
-const stopSpeak=()=>{try{speechSynthesis.cancel()}catch(e){}};
+const stopSpeak=()=>{try{speechSynthesis.cancel()}catch(e){}if(AUD){try{AUD.pause()}catch(e){}}if(AUDRES)AUDRES('cancel')};
 /* ngôn ngữ đọc cho từng trường của thẻ – ví dụ chỉ đọc bằng 2 ngôn ngữ của môn học */
 function langFor(s,f,text){if(f==='w')return s.langW;if(f==='m')return s.langM;if(f==='e')return pickLang(text,[s.langM,s.langW]);if(f==='et')return pickLang(text,[s.langW,s.langM]);if(f==='s')return s.langM;return s.langW}
 const sayField=(s,c,f)=>speak(c[f],langFor(s,f,c[f]));
@@ -492,7 +513,9 @@ function vMe(){const st=DB.settings,p=ME.page;
  if(p==='tts'){const langs=[...new Set([...DB.subjects.flatMap(s=>[s.langW,s.langM]),...st.extraLangs])].filter(Boolean);if(!langs.length)langs.push('vi-VN','ja-JP');
   const rest=Object.entries(LANGS).filter(([k])=>!langs.includes(k));
   return topBar('TTS',back)+`${hasTTS?'':'<p class="err">Trình duyệt không hỗ trợ TTS.</p>'}
-  <div class="card"><h3 style="margin-top:0">Tự động đọc theo chế độ học</h3>${[['flash','Flashcard'],['quiz','Trắc nghiệm'],['dict','Nghe chép chính tả (đọc đề)'],['browse','Chi tiết từ (mở từ danh sách)']].map(([k,t])=>`<label class="row" style="font-size:15px;color:var(--tx);padding:6px 0"><input type="checkbox" data-bind="DB.settings.auto.${k}" ${st.auto[k]!==false?'checked':''}> ${t}</label>`).join('')}<p class="mu sm" style="margin-bottom:0">Tắt thì chỉ đọc khi bạn bấm icon loa. Chế độ Audio luôn tự đọc.</p></div>
+  <div class="card"><label class="row" style="font-size:15px;color:var(--tx)"><input type="checkbox" data-bind="DB.settings.netAudio" ${st.netAudio!==false?'checked':''}> Audio: dùng giọng Google online để nghe được khi chuyển tab/khóa màn hình</label><p class="mu sm" style="margin-bottom:0">Cần mạng; mất mạng sẽ tự dùng giọng của máy (giọng này bị dừng khi ra khỏi trang). Tốc độ áp dụng, cao độ không áp dụng.</p></div>
+  <div class="card"><div class="row"><span class="grow">Audio đã tải offline</span><button class="btn" data-act="clearAudio">Xóa</button></div><p class="mu sm" style="margin-bottom:0">Tải ở bảng Audio (nút “Tải audio”) khi có mạng.</p></div>
+  <div class="card"><h3 style="margin-top:0">Tự động đọc theo chế độ học</h3>${[['flash','Flashcard'],['quiz','Trắc nghiệm'],['dict','Nghe chép chính tả (đọc đề)'],['dictAns','Nghe chép chính tả (đọc đáp án khi kiểm tra)'],['browse','Chi tiết từ (mở từ danh sách)']].map(([k,t])=>`<label class="row" style="font-size:15px;color:var(--tx);padding:6px 0"><input type="checkbox" data-bind="DB.settings.auto.${k}" ${st.auto[k]!==false?'checked':''}> ${t}</label>`).join('')}<p class="mu sm" style="margin-bottom:0">Tắt thì chỉ đọc khi bạn bấm icon loa. Chế độ Audio luôn tự đọc.</p></div>
   <label class="row"><input type="checkbox" data-bind="DB.settings.allVoices" data-rerender="1" ${st.allVoices?'checked':''}> Hiện tất cả giọng của thiết bị (không lọc theo ngôn ngữ)</label>
   ${langs.map(l=>{const vs=voicesFor(l);return `<div class="card"><div class="row"><b class="grow">${esc(LANGS[l]||l)}</b><span class="mu t7">${l}</span>${ib('spk','testV','data-l="'+l+'"','l')}</div>
    <label>Giọng đọc (${vs.length} giọng)</label><select data-bind="DB.settings.voices.${l}"><option value="">Tự chọn (ưu tiên Google)</option>${vs.map(v=>`<option value="${esc(v.voiceURI)}" ${st.voices[l]===v.voiceURI?'selected':''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}</select>
@@ -555,11 +578,14 @@ function rQuiz(it){const c=it.c,s=it.s,fw=L.dir==='wm',q=fw?c.w:c.m,a=S.answered
  let h=`<div class="stage"><div class="card c"><div class="big" ${fw?wcol(s,c):''}>${esc(q)}</div>${a&&!fw&&c.p?`<div class="mu">${esc(c.p)}</div>`:''}<button class="ib l" data-act="sayC">${ic('spk')}</button></div>`;
  h+=it.opts.map((o,i)=>{let cl='';if(a){if(o.k===c.k)cl='ok';else if(S.pick===i)cl='bad'}return `<button class="opt ${cl}" data-act="pick" data-i="${i}" ${a?'disabled':''}>${esc(o.t)}${a&&o.p?` <span class="mu t7">${esc(o.p)}</span>`:''}</button>`}).join('');
  if(a)h+=`${fw&&c.p?`<p class="mu c">${esc(c.p)}</p>`:''}<button class="btn pri blk" data-act="qNext">Tiếp tục</button>`;return h+navRow+'</div>'}
-function rDict(it){const c=it.c,s=it.s,H=L.hear,W=L.write;const line=(f,masked)=>`<div class="t10 c ${masked&&!S.revealed?'msk':''}" ${masked?'data-mask="1" data-act="dReveal"':''} ${f==='w'?wcol(s,c):''} style="margin:4px 0;${masked?'min-height:26px':''}">${esc(c[f])}</div>`;
- return `<div class="stage" style="min-height:0;gap:6px;justify-content:flex-start;padding-top:6px"><div class="row" style="justify-content:center"><div class="grow">${H===W?line(W,true):line(H,false)+line(W,true)}</div>${ib('spk','sayC','','l')}</div>
- ${c.p&&W==='m'?`<div class="mu t7 c ${S.revealed?'':'msk'}" data-mask="1" data-act="dReveal">${esc(c.p)}</div>`:''}
+function dAns(it){const c=it.c,s=it.s,W=L.write;return S.revealed?`<div class="row" style="justify-content:center"><div class="grow"><div class="t10 c" ${W==='w'?wcol(s,c):''}>${esc(c[W])}</div>${c.p&&W==='m'?`<div class="mu t7 c">${esc(c.p)}</div>`:''}</div>${ib('spk','sayAns','','l')}</div>`:''}
+function dBtn(){return S.revealed?`<div style="display:flex;flex-direction:column;gap:8px"><button class="btn" data-act="grade" data-g="3" style="border-color:var(--ok);width:100%;padding:14px">Đúng</button><button class="btn" data-act="grade" data-g="1" style="border-color:var(--bad);width:100%;padding:14px">Sai</button></div>`:`<button class="btn" data-act="dCheck" style="width:100%;padding:14px">Kiểm tra</button>`}
+function rDict(it){const c=it.c,s=it.s,H=L.hear,W=L.write;
+ return `<div class="stage" style="min-height:0;gap:6px;justify-content:flex-start;padding-top:6px"><div class="row" style="justify-content:center"><div class="grow">${H===W?'':`<div class="t10 c" ${H==='w'?wcol(s,c):''} style="margin:4px 0">${esc(c[H])}</div>`}</div>${ib('spk','sayC','','l')}</div>
+ <div id="dAns" style="min-height:64px">${dAns(it)}</div>
  <div class="pad"><canvas id="cv"></canvas><div style="position:absolute;right:6px;top:6px">${ib('erase','padClear')}</div></div>
- <div class="row" style="margin-top:6px"><button class="btn grow" data-act="grade" data-g="3" style="border-color:var(--ok)">Đúng</button><div class="row" style="gap:12px">${ib('prev','navQ','data-d="-1"','l')}<span class="mu">|</span>${ib('next','navQ','data-d="1"','l')}</div><button class="btn grow" data-act="grade" data-g="1" style="border-color:var(--bad)">Sai</button></div></div>`}
+ <div class="row" style="margin-top:6px;justify-content:center;gap:12px">${ib('prev','navQ','data-d="-1"','l')}<span class="mu">|</span>${ib('next','navQ','data-d="1"','l')}</div>
+ <div id="dBtn">${dBtn()}</div></div>`}
 function bindSession(){
  const el=$('#fc');if(el&&S){let sx=0,dx=0,on=false,mv=false;
   el.onpointerdown=e=>{sx=e.clientX;dx=0;on=true;mv=false};
@@ -583,25 +609,34 @@ function playerCfgModal(){const p=DB.settings.player,pp=DB.settings.playPos[PC.s
  ${st('total','Tổng số lần đọc cả chuỗi')}<hr style="border:0;border-top:1px solid var(--bd)">${st('w','Từ vựng')}${st('m','Nghĩa')}${st('e','Ví dụ')}${st('et','Dịch ví dụ')}
  <label>Nghỉ giữa các lượt: <b id="gapv">${p.gap}</b>s</label><input type="range" min="0.2" max="4" step="0.2" value="${p.gap}" data-bind="DB.settings.player.gap" data-out="gapv">
   <label class="row"><input type="checkbox" data-bind="DB.settings.player.loop" ${p.loop?'checked':''}> Lặp lại khi hết</label>
+  <div class="row" style="padding:5px 0"><span class="grow">Hẹn giờ nghe (phút, 0 = tắt)</span><input type="number" inputmode="numeric" min="0" max="999" step="1" value="${p.timer||0}" data-bind="DB.settings.player.timer" style="width:80px;text-align:center"></div>
+  <div class="row" style="padding:5px 0"><span class="grow mu sm" id="dlp">Tải trước audio để nghe nền khi không có mạng</span><button class="btn" id="dlb" data-act="dlAudio">Tải audio</button></div>
  ${has?`<p class="sm" style="margin-bottom:4px">Đang nghe dở tới thẻ <b>${pp.i+1}/${pp.keys.length}</b>.</p><div class="row"><button class="btn pri grow" data-act="pStart" data-r="1">Tiếp tục</button><button class="btn grow" data-act="pStart" data-r="0">Bắt đầu lại</button></div>`:`<button class="btn pri blk" style="margin-top:8px" data-act="pStart" data-r="0">Bắt đầu</button>`}`)}
 function savePos(full){if(!P)return;const pos=DB.settings.playPos;if(P.done){delete pos[P.sig];saveRaw();return}
  if(full||!pos[P.sig])pos[P.sig]={i:P.i,keys:P.list.map(x=>x.s.id+'|'+x.c.k),t:Date.now()};else pos[P.sig].i=P.i;saveRaw()}
 function startPlayer(resume){const pp=DB.settings.playPos[PC.sig];let list,i=0;
  if(resume&&pp&&pp.keys){const m=new Map(PC.items.map(x=>[x.s.id+'|'+x.c.k,x]));list=pp.keys.map(k=>m.get(k)).filter(Boolean);i=Math.min(pp.i,Math.max(0,list.length-1))}
  if(!list||!list.length){list=L.shuffle?shuffle(PC.items):PC.items;i=0}
- P={list,i,playing:true,tok:0,sig:PC.sig,done:false};savePos(true);swapModalToSess();render();runPlayer();try{navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{})}catch(e){}}
-async function runPlayer(){const my=++P.tok;P.playing=true;updPlayBtn();
- while(P&&my===P.tok){const ok=await playCard(my);if(!P||my!==P.tok||!ok)return;
+ const tmin=Math.max(0,Math.floor(Number(DB.settings.player.timer)||0));P={list,i,playing:true,tok:0,sig:PC.sig,done:false,endAt:tmin?Date.now()+tmin*60000:0,rem:0};setMedia();savePos(true);swapModalToSess();render();runPlayer();try{navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{})}catch(e){}}
+async function runPlayer(){const my=++P.tok;P.playing=true;if(P.rem&&P.endAt!==0&&!P.endAt)P.endAt=Date.now()+P.rem;updPlayBtn();
+ while(P&&my===P.tok){const ok=await playCard(my);if(!P||my!==P.tok||!ok)return;if(timeUp()){timerEnd();return}
   if(P.i>=P.list.length-1){if(DB.settings.player.loop){P.i=0;savePos(false)}else{P.playing=false;P.done=true;savePos(false);render();return}}else{P.i++;savePos(false)}
   render();await sleep(400)}}
 async function playCard(my){const it=P.list[P.i],c=it.c,s=it.s,cfg=DB.settings.player;
  for(let t=0;t<Math.max(1,cfg.total||1);t++)for(const f of ['w','m','e','et']){const n=cfg[f]||0;
-  for(let r=0;r<n;r++){if(!P||my!==P.tok)return false;if(!c[f])break;mark(f);await sayField(s,c,f);if(!P||my!==P.tok)return false;await sleep(cfg.gap*1000)}}
+  for(let r=0;r<n;r++){if(!P||my!==P.tok)return false;if(timeUp()){timerEnd();return false}if(!c[f])break;mark(f);await sayField(s,c,f);if(!P||my!==P.tok)return false;await sleep(cfg.gap*1000)}}
  mark(null);return true}
+const timeUp=()=>!!(P&&P.endAt&&Date.now()>=P.endAt);
+function timerEnd(){if(!P)return;P.playing=false;P.tok++;P.endAt=0;P.rem=0;stopSpeak();mark(null);savePos(false);render();toast('Hết giờ hẹn – đã dừng')}
+const fmtMS=ms=>{ms=Math.max(0,Math.ceil(ms/1000));return String(Math.floor(ms/60)).padStart(2,'0')+':'+String(ms%60).padStart(2,'0')}
+const tmTxt=()=>P&&(P.endAt||P.rem)?'⏱ '+fmtMS(P.playing?P.endAt-Date.now():P.rem):'';
+setInterval(()=>{if(P&&P.playing&&P.endAt){if(timeUp())timerEnd();else{const e=$('#tm');if(e)e.textContent=tmTxt()}}},1000);
+function setMedia(){try{if(!('mediaSession' in navigator))return;const ms=navigator.mediaSession;ms.metadata=new MediaMetadata({title:'Nghe từ vựng',artist:'Nhớ từ'});
+ ms.setActionHandler('play',()=>{if(P&&!P.playing)ACT.pToggle()});ms.setActionHandler('pause',()=>{if(P&&P.playing)ACT.pToggle()});ms.setActionHandler('previoustrack',()=>pGo(-1));ms.setActionHandler('nexttrack',()=>pGo(1))}catch(e){}}
 function mark(f){document.querySelectorAll('[data-f]').forEach(e=>e.classList.toggle('speaking',e.dataset.f===f))}
 function updPlayBtn(){const b=$('#pp');if(b)b.innerHTML=ic(P&&P.playing?'pause':'play')}
 function vPlayer(){const it=P.list[P.i],c=it.c,s=it.s,col=colorOf(s,c);
- return `<div class="top">${ib('prev','exit','','l')}<div class="grow"><span class="t6 mu">${P.i+1} / ${P.list.length}</span><div class="bar" style="margin-top:3px"><i style="width:${(P.i+1)/P.list.length*100}%"></i></div></div><span class="mk" data-act="cycM" style="padding:4px"><span class="dot ${col?'f':''}" style="${col?'background:'+col:''}"></span></span>${ib('pen','editC','','l')}</div>
+ return `<div class="top">${ib('prev','exit','','l')}<div class="grow"><span class="t6 mu">${P.i+1} / ${P.list.length}</span> <span class="t6 mu" id="tm" style="margin-left:8px">${tmTxt()}</span><div class="bar" style="margin-top:3px"><i style="width:${(P.i+1)/P.list.length*100}%"></i></div></div><span class="mk" data-act="cycM" style="padding:4px"><span class="dot ${col?'f':''}" style="${col?'background:'+col:''}"></span></span>${ib('pen','editC','','l')}</div>
  <div class="stage"><div class="card c"><span class="pill">${esc(it.s.name)} · ${esc(lessonName(c.l))}</span>
  <div class="big" data-f="w" ${wcol(s,c)}>${esc(c.w)}</div><div class="t12" data-f="m">${esc(c.m)}</div>${c.p?`<div class="mu">${esc(c.p)}</div>`:''}${c.s?`<div class="mu t7">≈ ${esc(c.s)}</div>`:''}${c.e?`<div style="margin-top:10px" data-f="e">${esc(c.e)}</div>`:''}${c.et?`<div class="mu" data-f="et">${esc(c.et)}</div>`:''}</div>
  <div class="row" style="justify-content:center;gap:18px;margin-top:8px">${ib('prev','pPrev','','l')}<button class="btn pri" id="pp" data-act="pToggle" style="width:60px;height:60px;border-radius:50%;padding:0">${ic(P.playing?'pause':'play')}</button>${ib('next','pNext','','l')}</div></div>`}
@@ -683,12 +718,22 @@ const ACT={
  grade(el){grade(+el.dataset.g)},navQ(el){navQ(+el.dataset.d)},
  pick(el){if(S.answered)return;const it=S.q[S.i],i=+el.dataset.i;S.answered=true;S.pick=i;S.lastOk=it.opts[i].k===it.c.k;render();if(autoOn('quiz',it.s))sayField(it.s,it.c,L.dir==='wm'?'m':'w')},
  qNext(){grade(S.lastOk?3:1)},
+ dCheck(){const it=S.q[S.i];if(!it)return;S.revealed=true;$('#dAns').innerHTML=dAns(it);$('#dBtn').innerHTML=dBtn();if(DB.settings.auto.dictAns!==false)sayField(it.s,it.c,L.write)},
+ sayAns(){const it=S.q[S.i];if(!it)return;stopSpeak();sayField(it.s,it.c,L.write)},
  dReveal(){S.revealed=true;document.querySelectorAll('[data-mask]').forEach(e=>e.classList.remove('msk'))},
  padClear(){if(window.padClear)window.padClear()},
  /* audio */
  pstep(el){const p=DB.settings.player;p[el.dataset.k]=Math.max(el.dataset.k==='total'?1:0,Math.min(9,p[el.dataset.k]+ +el.dataset.d));saveRaw();playerCfgModal()},
+ async dlAudio(el){const p=$('#dlp');if(DL){DL.cancel=true;return}
+  const f=['w','m','e','et'].filter(k=>DB.settings.player[k]>0);if(!f.length){toast('Chưa chọn phần nào để đọc');return}
+  if(!navigator.onLine){toast('Cần có mạng để tải');return}
+  el.textContent='Dừng';try{const st=await downloadAudio(PC.items,f,s=>{const q=$('#dlp');if(q)q.textContent=`Đang tải ${s.done}/${s.total}${s.fail?' · lỗi '+s.fail:''}`});
+   const q=$('#dlp');const msg=st.blocked?'Google chặn tải trực tiếp trên trình duyệt này – không lưu offline được.':(DL===null&&st.done<st.total?`Đã dừng (${st.done}/${st.total}).`:`Xong: ${st.total} câu${st.fail?', lỗi '+st.fail:''}. Đã lưu offline.`);if(q)q.textContent=msg;toast(msg)}
+  catch(e){toast(e.message||'Lỗi tải')}
+  const b=$('#dlb');if(b)b.textContent='Tải audio'},
+ async clearAudio(){if(!(await askConfirm('Xóa toàn bộ audio đã tải offline?')))return;const n=await audioCount();try{await caches.delete('nhotu-audio')}catch(e){}toast(`Đã xóa ${n} file audio`)},
  pStart(el){startPlayer(el.dataset.r==='1')},
- pToggle(){if(P.playing){P.playing=false;P.tok++;stopSpeak();mark(null);updPlayBtn()}else{if(P.done)P.done=false;runPlayer()}},pPrev(){pGo(-1)},pNext(){pGo(1)},
+ pToggle(){if(P.playing){P.playing=false;P.tok++;if(P.endAt){P.rem=Math.max(1000,P.endAt-Date.now());P.endAt=null}stopSpeak();mark(null);updPlayBtn()}else{if(P.done)P.done=false;runPlayer()}},pPrev(){pGo(-1)},pNext(){pGo(1)},
  /* nhập */
  async fSearch(){IMP.floaded=false;IMP.files=[];await loadFiles()},fMore(){loadFiles(true)},
  async pickFile(el){const I=IMP;Object.assign(I,{sheetId:el.dataset.id,title:el.dataset.n,gid:'',tab:'',tabs:[],rows:null,msg:''});
